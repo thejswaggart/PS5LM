@@ -13,7 +13,11 @@ v0.1.x are the upstream payload releases by cobanov.
   longer share its numbers. Server tools now take a stop callback, and llama-server needs
   `--allow-unauthenticated-tools` to start them on the LAN. `scripts/ps5lm-app.sh deploy` handles a
   title folder whose name has a space ("PPSA99575 PS5LM"). The build the console ran before is
-  tagged `working-2026-12-09`.
+  tagged `working-2026-12-09`. The first build of it failed on the console (llama-server ended
+  at start with `std::bad_alloc`, "[ScePthread/System] Internal Memory is running out"): the
+  build folder still held `tools/ui/libllama-ui.a` from the old llama.cpp, whose web UI now
+  builds in `ui/`, and `build-app.sh` links every `.a` it finds, the stale one first. Delete
+  `build/app-ps5/llama/tools/ui` (or the whole folder) when llama.cpp moves.
 - **Named handoff notes, and a Handoffs button**: `save_handoff` takes a short name for the work
   and keeps each note as `/data/PS5LM/scratch/handoffs/<name>.md` (`LLAMA_HANDOFF_DIR`); saving
   under a name already used replaces that note. `load_handoff` takes the name, or loads the most
