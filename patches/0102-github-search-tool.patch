@@ -1,12 +1,13 @@
 PS5LM: a github_search tool: the browser chat's model searches GitHub (repositories, code, issues, users, commits) through the command server's POST /github, which holds the GitHub token, as llama-server on the PS5 has no TLS.
-
 diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
+index 191b07174..8d2896c0b 100644
 --- a/tools/server/server-tools.cpp
 +++ b/tools/server/server-tools.cpp
-@@ -1813,6 +1813,95 @@
+@@ -1826,6 +1826,95 @@ private:
+     }
  };
  
- //
++//
 +// PS5LM: github_search: search GitHub through the same command server as
 +// remote_command (LLAMA_REMOTE_COMMAND, X-Command-Token), whose POST /github
 +// calls the REST search API with its own GitHub token and answers
@@ -48,7 +49,7 @@ diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
 +        };
 +    }
 +
-+    json invoke(json params, server_tool::stream *) const override {
++    json invoke(json params, server_tool::stream *, const std::function<bool()> &) const override {
 +        const std::string query = params.at("query").get<std::string>();
 +        const std::string type  = json_value(params, "type", std::string("repositories"));
 +        const int limit = std::clamp(json_value(params, "limit", 5), 1, SERVER_TOOL_GITHUB_SEARCH_MAX_LIMIT);
@@ -95,13 +96,12 @@ diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
 +    }
 +};
 +
-+//
+ //
  // get_info: returns runtime info (OS name/version and cwd)
  //
- 
-@@ -2249,6 +2338,7 @@
+@@ -2399,6 +2488,7 @@ static std::vector<std::unique_ptr<server_tool>> build_tools() {
      //            for example, do not add: web search, get date time, etc.
-     //            high-level functionality should be added either via MCP or web UI
+     //            high-level functionality should be added either via MCP or Llama Chat
      std::vector<std::unique_ptr<server_tool>> tools;
 +    tools.push_back(std::make_unique<server_tool_github_search>());  // PS5LM
      tools.push_back(std::make_unique<server_tool_read_file>());

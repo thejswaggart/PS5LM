@@ -1,10 +1,9 @@
 PS5LM: every tool result the model reads ends with how full its context is, also the ones the browser runs (MCP servers): the line is remembered and put back on the same result in every later request, so the cached prompt stays valid.
-
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 0b4e5e530..a8c31ceb4 100644
+index db09bc34b..da6556743 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -30,6 +30,8 @@
+@@ -35,6 +35,8 @@
  #include <filesystem>
  #include <random>
  #include <utility>
@@ -13,8 +12,8 @@ index 0b4e5e530..a8c31ceb4 100644
  #include <fstream>
  
  // fix problem with std::min and std::max
-@@ -5870,6 +5872,103 @@ json server_routes::get_model_info() const {
-     return get_res_model_info(*meta);
+@@ -6441,6 +6443,103 @@ static json parse_tts_body(const server_http_req & req) {
+     return body;
  }
  
 +// PS5LM: every tool result the model reads ends with how full its context is,
@@ -117,7 +116,7 @@ index 0b4e5e530..a8c31ceb4 100644
  void server_routes::init_routes() {
      // IMPORTANT: all lambda functions must start with create_response()
      // this is to ensure that the server_res_generator can handle sleeping case correctly
-@@ -6154,6 +6253,7 @@ void server_routes::init_routes() {
+@@ -6773,6 +6872,7 @@ void server_routes::init_routes() {
          auto res = create_response();
          std::vector<raw_buffer> files;
          json body = json::parse(req.body);
@@ -126,10 +125,10 @@ index 0b4e5e530..a8c31ceb4 100644
          json body_parsed = oaicompat_chat_params_parse(
              ctx_server.vocab,
 diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
-index 97778097b..9c545b105 100644
+index 8d2896c0b..37c8c10a0 100644
 --- a/tools/server/server-tools.cpp
 +++ b/tools/server/server-tools.cpp
-@@ -2578,3 +2578,9 @@ void server_tools::setup(const std::vector<std::string> & enabled_tools,
+@@ -2741,3 +2741,9 @@ void server_tools::setup(const std::vector<std::string> & enabled_tools,
          return res;
      };
  }

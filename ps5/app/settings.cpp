@@ -21,6 +21,8 @@ Settings load_settings(const char * path) {
     s.default_model = j.value("default_model", s.default_model);
     s.ctx_cap       = j.value("ctx_cap", s.ctx_cap);
     s.kv_type       = j.value("kv_type", s.kv_type);
+    s.disk_cache    = j.value("disk_cache", s.disk_cache);
+    s.disk_cache_mib = j.value("disk_cache_mib", s.disk_cache_mib);
     s.sounds        = j.value("sounds", s.sounds);
     s.tools         = j.value("tools", s.tools);
     s.file_tools    = j.value("file_tools", s.file_tools);
@@ -37,7 +39,8 @@ Settings load_settings(const char * path) {
 bool save_settings(const char * path, const Settings & s) {
     const nlohmann::json j = {
         { "auto_load", s.auto_load }, { "default_model", s.default_model }, { "ctx_cap", s.ctx_cap },
-        { "kv_type", s.kv_type },     { "sounds", s.sounds },       { "tools", s.tools },
+        { "kv_type", s.kv_type },     { "disk_cache", s.disk_cache }, { "disk_cache_mib", s.disk_cache_mib },
+        { "sounds", s.sounds },       { "tools", s.tools },
         { "file_tools", s.file_tools }, { "introspect", s.introspect },
         { "remote_command", s.remote_command }, { "remote_command_token", s.remote_command_token },
         { "scratch_limit_gib", s.scratch_limit_gib }, { "download_dir", s.download_dir },

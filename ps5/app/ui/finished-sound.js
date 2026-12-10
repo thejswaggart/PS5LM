@@ -1,5 +1,5 @@
 // A soft two-note chime when the model has finished answering and waits for
-// the user. scripts/build-app.sh has patches/0013 put this file inline in
+// the user. scripts/build-app.sh has patches/0103 put this file inline in
 // llama.cpp's web UI (index.html), so no Svelte build is needed.
 //
 // It watches the page's streamed POST v1/chat/completions requests: a stream

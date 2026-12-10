@@ -1,9 +1,9 @@
 PS5LM: scripts/ui-assets.cmake puts the script PS5LM_UI_SCRIPT names inline in the web UI's index.html (ps5/app/ui/finished-sound.js: a chime when the model is done and waits for the user), and updates the service worker's revision of the page to match.
-
 diff --git a/scripts/ui-assets.cmake b/scripts/ui-assets.cmake
+index a3b4f16d7..dab410c4c 100644
 --- a/scripts/ui-assets.cmake
 +++ b/scripts/ui-assets.cmake
-@@ -143,8 +143,45 @@
+@@ -154,8 +154,45 @@ endfunction()
  
  # Generate ui.cpp/ui.h embedding every file of ${dist_dir} (empty table when
  # it has no index.html), gzip-compressed when LLAMA_UI_GZIP is enabled.
@@ -44,7 +44,7 @@ diff --git a/scripts/ui-assets.cmake b/scripts/ui-assets.cmake
 +endfunction()
 +
  function(emit_files dist_dir)
-     set(UI_TEMPLATE_DIR "${LLAMA_SOURCE_DIR}/tools/ui")
+     set(UI_TEMPLATE_DIR "${LLAMA_SOURCE_DIR}/ui/apps/chat")
 +    ps5lm_inject_script("${dist_dir}")  # PS5LM
  
      # Collect the asset list once and reuse it for the fingerprint,

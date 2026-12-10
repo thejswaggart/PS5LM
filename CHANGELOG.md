@@ -7,6 +7,86 @@ v0.1.x are the upstream payload releases by cobanov.
 
 ## [Unreleased]
 
+### This fork (thejswaggart/PS5LM)
+- **Brought up to upstream main** (2026-12-09): llama.cpp `d2bceda3d` and upstream's patches,
+  with this fork's llama.cpp patches renumbered `0100`-`0104` so they follow upstream's and no
+  longer share its numbers. Server tools now take a stop callback, and llama-server needs
+  `--allow-unauthenticated-tools` to start them on the LAN. `scripts/ps5lm-app.sh deploy` handles a
+  title folder whose name has a space ("PPSA99575 PS5LM"). The build the console ran before is
+  tagged `working-2026-12-09`.
+- **Named handoff notes, and a Handoffs button**: `save_handoff` takes a short name for the work
+  and keeps each note as `/data/PS5LM/scratch/handoffs/<name>.md` (`LLAMA_HANDOFF_DIR`); saving
+  under a name already used replaces that note. `load_handoff` takes the name, or loads the most
+  recent note without one. The single `handoff.md` of earlier builds is moved in as `handoff`.
+  The browser chat has a Handoffs button (`ps5/app/ui/handoffs.js`) that lists the notes, newest
+  first, from `GET /tools?list=handoffs`, without asking the model; clicking one puts
+  "Load the handoff ..." in the message box. The arrow beside a note opens it in a new tab to
+  read (`GET /tools?handoff=<name>`).
+- **Every tool result says how full the context is**: the count line `remote_command` results
+  end with now goes on every tool's result, the browser's MCP tools included, with the
+  capitalized save_handoff warning past 70% (`LLAMA_HANDOFF_AT`). llama-server's own tools add it
+  themselves (`patches/0101`); for the others it is added to the conversation as it arrives
+  (`patches/0104`), remembered by tool call and text, and put back on the same result in every
+  later request. The browser keeps the conversation without the line, and a prompt that changed
+  would be processed again from that point: the warning reverted on Nov 8 did that. The count is
+  the context at the end of the previous request, so it leaves out the result it is on. The
+  handoff tools' own results get no line. A first try instead forced a save_handoff call past 85%
+  and then took the tools away; on the console a note the model saved early turned the tools off
+  and its attempted calls landed in the chat as text, so it was dropped. Tried on a PC
+  llama-server with a stand-in model: an MCP-style result gets the line, the next request puts it
+  back unchanged and processes only its 245 new tokens, and a save_handoff result is left alone.
+- **A chime when the model is done**: the browser chat plays a soft two-note chime when an answer
+  ends and the model waits for the user, and when it waits on an "Allow use of ...?" prompt. One
+  chime per wait: a tool loop that runs on its own, or a title request after the answer, stays
+  quiet until the end, and a stopped generation gives none. llama.cpp's UI is downloaded
+  prebuilt, so `patches/0103` has `scripts/ui-assets.cmake` put `ps5/app/ui/finished-sound.js`
+  inline in its `index.html` (and update the service worker's revision of the page, or a cached
+  UI keeps the old one); the script watches the page's streamed completions for their
+  `finish_reason`. The browser makes no sound before the first click or key press on the page.
+  Off in one browser with `localStorage.setItem("ps5lm.finishedSound", "off")`. Tried in a
+  browser against the console: one chime after an answer, one at a tool prompt, none in
+  between.
+- **github_search**: the browser chat's model can search GitHub's repositories, code, issues and
+  pull requests, users and commits. `patches/0102` adds the tool to llama-server, which has no
+  TLS on the PS5: it sends `{"type", "query", "limit"}` to `POST /github` on the command server
+  `remote_command` uses (same address and token), and `scripts/server_ubuntu26.py` calls
+  GitHub's search API with its own token (`GITHUB_TOKEN` or `~/.config/ai_bridge/github_token`)
+  and returns up to 10 results trimmed to names, URLs and a line or two each. Code search needs
+  that token; the others work without it, 10 searches a minute instead of 30. On when
+  `remote_command` is set. The tool only reads, but the web UI asks before each call all the
+  same: it asks for every server tool, the handoff tools too.
+  Run on a console with Qwen3.6-35B-A3B UD-IQ1_M: code and issue searches answer, and asked for
+  a repository's open issues, the model writes the query itself and answers from one call. The
+  tool has no sort order, so "most recent" gets GitHub's best match.
+- **Context status and handoff notes**: `patches/0101` adds three tools to llama-server.
+  `context_status` tells the browser chat's model how many tokens of its context it has used, and
+  each `remote_command` result ends with the same count. Past 70% (`LLAMA_HANDOFF_AT`) both tell
+  the model, in capitals as a model once ignored the quieter wording, to call `save_handoff`, which writes a summary of its work to
+  `/data/PS5LM/scratch/handoff.md` (`LLAMA_HANDOFF_PATH`) with no path to give, and to tell the
+  user to start a new conversation, where `load_handoff` reads it back. The count is not added
+  to the chat prompt: with one prompt checkpoint (`-ctxcp 1`), a line there would make
+  Qwen3.5-type models process the whole conversation again on the next turn. Run on a console
+  with Qwen3.6-35B-A3B UD-IQ1_M at 128k: the tools answer, the note reaches
+  `/data/PS5LM/scratch/handoff.md`, and the model calls `context_status` and `save_handoff` when
+  asked. The 70% warning and the new switch were not tried there.
+- **Read and write files** on the Settings page (Chat, `file_tools` in `settings.json`): off
+  drops `read_file`, `write_file`, `edit_file`, `file_glob_search` and `grep_search` from the
+  browser chat, and keeps the handoff tools and `remote_command`, for a model that confuses this
+  PS5's paths with the command server's. "File tools" is now "Chat tools", which turns all of
+  them off. Both apply at the next model load.
+- **remote_command**: the browser chat's model can run a shell command on another machine, as a
+  PS5 title cannot start processes. `patches/0100` adds the tool to llama-server: it sends
+  `{"command", "timeout"}` to `POST /run` on a small command server
+  (`scripts/server_ubuntu26.py`) and gives the model the exit code, stdout and stderr (16 KiB each at
+  most). Off unless `remote_command` in `settings.json` names the server as `host:port` (a
+  numeric address); `remote_command_token` goes in `X-Command-Token` for the server to check.
+  The web UI asks before each call, and the TV shows each command. This replaces ai_bridge's
+  payload, which passed commands and output through files in the scratch folder.
+  `tests/remote_command_tool_test.py` checks it on a host build (not run yet: the host build
+  needs AVX2, which the PC it was written on lacks). Run on a console on
+  2026-11-04 with Qwen3.6-35B-A3B: the model ran `df -h /` on the PC and answered from it, and
+  the server refused requests with no token or a wrong one.
+
 ### Fixed
 - **Generation no longer flatlines on a log write**: the GPU driver prints a stats line from its
   submission path, and a write to `app.log` on `/data` could block for 9-26 s with the driver's
@@ -15,6 +95,26 @@ v0.1.x are the upstream payload releases by cobanov.
   `env.txt`.
 
 ### Added
+- **USB keyboard, USB mouse, and HDMI-CEC TV remote input** on the native
+  dashboard: type prompts directly with a keyboard, navigate and click pages,
+  rows, hints, and dialogs with a mouse (with an auto-hiding cursor), or use a
+  TV remote over HDMI-CEC. DualSense behavior and hints stay unchanged unless
+  keyboard/mouse input is used.
+  - Limits: US ANSI keyboard layout only; NKRO gaming keyboards must be
+    switched to 6KRO/BIOS mode.
+- **A PS5 Pro gives PS5LM 1.19 GiB more.** `param.json` sets `attribute3` bit 23 (`0x400000`),
+  the one a game's PS5 Pro patch sets. On a Pro the title's direct memory pool grows from
+  12.1875 to 13.375 GiB, and the planner uses it by itself: Qwen 3.8 27B UD-Q2_K_XL at 64k gets
+  a `q8_0` cache instead of `q4_0`, at the same speed (177.0 / 29.5 tok/s, was 174.0 / 29.1).
+  A PS5 Fat keeps 12.1875 GiB and runs as before. Checked on both consoles side by side.
+- **Inkling 2 Mini** (Thinking Machines' looped MoE, 26B with 3.4B active) in Suggested, as
+  Unsloth's `UD-Q2_K_XL` from `Mainline_Support` (upstream llama.cpp cannot read the files in
+  the repository root, which use Unsloth's fork layout). The planner counts its cache slots:
+  layers 6 to 17 run three times a token, each pass with its own KV and conv state, so 48
+  slots, 8 of them full attention and 40 sliding window. Its relative position bias adds about
+  208 bytes of compute buffer per context and ubatch token (832 MiB at 64k, `-ub 64`, measured
+  with ggml-vulkan). At 11.38 GiB that is a 64k `q8_0` cache, 11.24 GiB planned. Checked on a PC
+  with ggml-vulkan and the patched tree: it answers correctly.
 - **A fleet worker leaves worker mode on request**: a `/data/PS5LM/leave-worker` file
   makes it delete `fleet-worker.txt` and restart as the app, the way a model change
   restarts it. Before, a worker could only quit, and someone had to open PS5LM again
@@ -95,8 +195,151 @@ v0.1.x are the upstream payload releases by cobanov.
   - Qwen3.8 27B (Q4_K_XL) ran with a 128k context, q4_0 cache, over one PS5 and an
     RTX 3080. With a q8_0 cache, 80k fits.
 - Manual layer splits in the planner (`layer_counts`). A split can have one node.
+- **A fleet worker without its screen**: `PS5LM_WORKER_SCREEN=off` in `env.txt`
+  starts a worker without its screen and dashboard. That leaves about 350 MiB more
+  for the model: on a console the worker reported 12,217 MiB free instead of 11,854.
+- **A fleet worker restarts on request**: `/data/PS5LM/unload`, which restarts the
+  app, restarts a worker as a worker. It reads `env.txt` again, so its settings
+  change without anyone at the console.
+- A worker logs its memory once it has started, and when `/data/PS5LM/memory` is there.
+- **A fleet worker can keep the weights hosts send** (`PS5LM_RPC_CACHE_GB` in
+  `env.txt`, off by default): up to that many GiB in `/data/PS5LM/rpc-cache`, the
+  least recently used dropped first. A host loading the same weights again sends
+  only their hashes. On a console, Ornith 1.5 9B loaded in 17.6 s from the
+  cache against 48.9 s without it (its first load, saving the cache, took
+  113 s).
+  - `patches/fleet/0005`: a cache file is written whole under a temporary name,
+    used only when it hashes to what the host sent, and read in 8 MiB reads.
+    Before, a write cut short left a file that later loaded as the weights.
+  - The files are written through ftpsrv: a title's own writes slow to about
+    1.2 MB/s after 2 GB.
+- **Parked state stays on the console** (`PS5LM_PARK_GB` in `env.txt`, 128 GiB
+  unless set, 0 for off; `--slot-park-path` on the host): a host that serves
+  many conversations on one slot parks the one leaving in files on the worker,
+  in `/data/PS5LM/park`, instead of fetching it into its own memory, and loads
+  it back from the console's storage. `POST /slots/N?action=save|restore` with
+  the conversation's name; `park-list`, `park-delete`, `park-status`
+  ([FLEET.md](docs/FLEET.md#parked-state)). On a console serving Qwen3.8-27B
+  a 153K-token conversation came back in 4.6 s (65 s through the host prompt
+  cache) and a hand-over's save took 2.2 s.
+  - A save writes only what was added: the attention cells of the new tokens
+    and one recurrent state. For Qwen3.8-27B that is 18 MiB per 1,000 new tokens
+    plus 150 MiB, where the host prompt cache moved 2.8 GiB each way for a 153K
+    history. The host keeps 28 bytes a token.
+  - The worker drops the least recently used key when the folder is full, by
+    its own record of saves and restores (a console's file times do not move
+    when a key is read), and files are read with `read()` (the console's libc
+    reads an unbuffered stream a byte per call).
+  - `patches/fleet/0009`: park commands in the RPC worker, offered in its
+    handshake, every byte through one 8 MiB buffer, files whole or absent, the
+    folder kept to its size by dropping the key used longest ago.
+    `patches/0015`: a sequence's state in parts, the tensor data left on the
+    device. `patches/0016`: the server's side and its bookkeeping.
+  - A history changed before its parked end is rewritten from the change, never
+    resumed as it was; a save that dies half way leaves the one before loadable.
+  - `scripts/ps5lm-app.sh bench-park` measures the write path: sustained writes
+    through ftpsrv with the speed of every GiB.
+- **Large tensors go to a fleet worker in 8 MiB pieces** (`patches/fleet/0007`).
+  A worker took every tensor write, and built every answer to a read, in one
+  buffer of its size. A host that saved or restored a slot moved whole KV layers
+  that way, and every prompt batch sent an attention mask that grows with the
+  depth: a console serving Qwen3.8-27B with 60 MiB to spare died saving a
+  100K-token history. Split by the host, the same saves and restores ran to
+  153K tokens with the console's free memory unmoved. `GGML_RPC_CHUNK_MB` sets
+  the piece size (0 for off).
+
+- **A host keeps its idle connection to a worker alive** (`patches/fleet/0008`):
+  TCP keepalive on the RPC link, first probe after `GGML_RPC_KEEPALIVE_S`
+  seconds idle (60; 0 for off). A host behind a NAT (WSL2) lost the connection
+  after about half an hour without a request, and llama-server aborted on the
+  next one although the worker was fine.
 
 ### Changed
+- **The app without its screen**: `PS5LM_SCREEN=off` in `env.txt` starts the app
+  without its screen and dashboard, as `PS5LM_WORKER_SCREEN=off` does for a fleet
+  worker. The server answers as before and the TV keeps the system's splash; the
+  controller does nothing, and the PC's request files (`load`, `unload`, `memory`,
+  `quit`) still work. The screen's memory goes to the model: on a PS5 with
+  Qwen3.8-27B UD-Q2_K_XL and its projector at 8k, 0.57 GiB free when ready instead
+  of 0.22.
+- **More memory for models**: `sce_sys/param.json` declares a 256 MiB flexible pool
+  (the system's default is 448 MiB), so the direct pool, where models go, is
+  12.1875 GiB instead of 12. It applies when the app starts from the home screen,
+  not when it restarts for a model.
+- **llama.cpp moves to d2bceda3d** (39 commits after b12602, 2026-11-22), 816 commits on from
+  b11827, for Inkling 2 Mini (`inkling2_loop`, ggml-org/llama.cpp 32694, and the fixes it needed on
+  a console: 32669, 32704, 32735, 32799). Proven on one PS5 with Qwen3.8-27B at 1 x 155,648 against
+  the build before it (same loads, parked conversations restored identically, writing 19.1 tokens a
+  second where it was 18.6, memory no lower), and Inkling 2 Mini runs on the console
+  ([FLEET.md](docs/FLEET.md#inkling-2-mini)).
+  - A host and a worker must both be on this pin. llama.cpp's RPC protocol went from 8 to
+    10 and a handshake between the two refuses, so a console and its host change together.
+  - Replies are not token for token what the old pin wrote: the same prompt diverges after a few
+    dozen tokens, greedy included (new attention kernels in ggml-vulkan).
+  - `patches/0011` (the KV cache's rotation matrices kept on its device) is gone: llama.cpp
+    does it itself (31073). `tests/server_kv_rotation_test.py` stays and holds llama.cpp to
+    it.
+  - `patches/0012` (the causal mask built on the KV cache's device) is written anew on
+    llama.cpp's `llm_attn_mask`. It now also covers the full-attention half of a
+    sliding-window model's cache (Gemma 3); a model whose attention has relative
+    positions (Inkling 2) makes a dense mask itself and keeps the host mask.
+  - The worker's handshake bits moved: llama.cpp took the byte they were in for flags of
+    its own, counted up from bit 0, so graph-free (`patches/fleet/0006`) is bit 6 and
+    parking (`patches/fleet/0009`) bit 7.
+  - `GGML_RPC_GRAPH_KEEP` (host, `patches/fleet/0006`): how many graphs the host leaves on a
+    worker for reuse, 8 by default. On this llama.cpp a 27B model's graph costs a console about
+    6.5 MiB (it was 4): with 8 a console at 1 x 155,648 settled at 41 MiB of free pool where it
+    had 61, with 1 it keeps 72 or more, at the same speed. A host that serves one slot should
+    set 1.
+  - `patches/fleet/0010`, new: an RPC device no longer claims flash attention over K/V
+    rows, which llama.cpp now uses for a unified KV cache when a device says it can. The
+    RPC device said yes for every op without asking its worker, and ggml-vulkan has no
+    such kernel, so a console would have been sent an op it cannot run.
+    `GGML_RPC_KV_ROWS=1` on the host offers it again.
+  - The other patches are re-based; `0016`, `fleet/0005`, `fleet/0007` and `fleet/0009`
+    with small changes for llama.cpp's reference-counted checkpoints and its new RPC
+    send path. `--defrag-thold` is gone from llama-server.
+  - Limits for Inkling 2 Mini: its state cannot be parked on the worker yet, and its context is
+    bounded by the batch size (108K at `--ubatch-size 128`, 352K at 8).
+- **A fleet host keeps sampling on the worker with a reasoning budget and with tools**
+  (`patches/0018`, host only): with `--backend-sampling` the worker samples and the
+  scores of the whole vocabulary stay there, 970 KiB a token for Qwen3.8-27B. A
+  reasoning budget or a tool-call grammar switched that off for the request ("backend
+  sampling is not compatible with reasoning budget, disabling"), and every agent
+  request has both: a PS5 wrote 16.3 tokens a second that way against 18.8 without
+  the budget. For such a request the worker now returns the top-k plus one candidate
+  and the host runs its chain, the budget and the grammar on those. The whole
+  vocabulary is fetched only for a token the budget forces, a token the grammar
+  rejects, and two equal scores among the candidates. The tokens are the ones host
+  sampling gives for the same seed. On a CPU worker with Qwen3.5-0.8B a token cost
+  184 bytes from the worker instead of 993,288, and 19,179 of 19,354 tokens of
+  budget-and-tools replies never needed more. It needs a top-k of at most 1024 as the
+  first active sampler (no logit bias or penalties before it), no mirostat, token
+  probabilities or speculative decoding; otherwise, and with
+  `LLAMA_BACKEND_SAMPLING_CHECKS=0`, a request is sampled on the host as before.
+  `LLAMA_BACKEND_SAMPLING_CHECKS=verify` chooses every token both ways and counts
+  the ones that differ, for testing a build on a worker.
+  `tests/server_backend_sampling_test.py` checks it
+  ([FLEET.md](docs/FLEET.md#sampling-on-the-worker)).
+- **A reply sent back is not read again** (`patches/0017`): a chat client sends the
+  previous reply back as a message, and the template and the tokeniser do not always
+  give the tokens the model wrote. The same text can be split into other tokens
+  (` book` `marks` written, ` bookmarks` on the way back), and the whitespace around
+  the end of the reasoning is the template's: what a reasoning budget left before the
+  end-of-reasoning marker, or the model wrote after it, is not what comes back. A hybrid
+  model cannot step back a few tokens, so the slot returned to its checkpoint and read
+  the whole reply again, or the whole last firing after a parked restore, and the
+  parked key was rewritten from there. Qwen3.8-27B serving agents did this on 10 of
+  227 follow-up turns, 84 to 10,508 tokens each. The server now compares the slot's
+  remaining tokens with the prompt as text, and as far as they say the same the prompt
+  continues from the slot's tokens. Whitespace is compared like any text, except right
+  before and right after the marker that closes the thinking block the template opened
+  in an assistant turn. A history that was really changed is read again as
+  before. `prompt_tokens` then counts the kept tokens, a token or two away from a
+  fresh tokenisation. It is off unless `LLAMA_REPLY_AS_GENERATED` is `1` (or `true`, `on`,
+  `yes`); the fleet controller sets it for its hosts, so the app's own server is unchanged.
+  `tests/server_reply_as_generated_test.py` checks it on a host build
+  ([FLEET.md](docs/FLEET.md#a-reply-sent-back)).
 - The fleet's llama-server keeps one context checkpoint and no RAM prompt cache
   (`--ctx-checkpoints 1 --cache-ram 0`): saving either reads caches back from
   every worker over the network.
@@ -138,11 +381,118 @@ v0.1.x are the upstream payload releases by cobanov.
   build against one CPU RPC worker, with and without flash attention.
 
 ### Fixed
-- **Generation no longer flatlines on a log write**: the GPU driver prints a stats line from its
-  submission path, and a write to `app.log` on `/data` could block for 9-26 s with the driver's
-  lock held; each blocked print made the next one due, so generation stayed stopped until the app
-  restarted. `patches/mesa/0010` turns that line off unless `RADV_PS5_SUBMIT_STATS=1` is set in
-  `env.txt`.
+- **The planner counts only a hybrid model's attention layers as KV cache** (#107). Files that
+  list `attention.head_count_kv` per layer (Nemotron-H, Granite 4 hybrid, LFM2, Jamba) give a
+  cache only to the layers where it is not zero, and the recurrent state to the layers llama.cpp
+  makes recurrent: those without KV heads, and on Nemotron-H also without a feed-forward. Before,
+  every layer counted as attention: Nemotron Nano 9B v2 (56 layers, 4 attention) got a 64k `q4_0`
+  cache planned at about 3.9 GiB and no Mamba state. Now it is 64k `q8_0`, 0.53 GiB of cache and
+  0.14 GiB of state. Pure Mamba files now count their state, and Falcon-H1 both.
+- **A model loads again with File tools on** (#122). Since llama.cpp d2bceda3d, llama-server
+  refuses to start server tools on a non-loopback address without an API key, and the app
+  serves on the LAN with File tools on by default, so every model load failed. The app now
+  passes `--allow-unauthenticated-tools` with `--tools`, which is what 0.11.0 did: the tools
+  were reachable from the LAN without a key, inside the scratch folder (patches/0003). An API
+  key in Settings is #78.
+- **Suggested downloads no longer fail their checksum when a repository re-uploads a file**
+  (#105). The entries pin each file's size and sha256 but were fetched from `resolve/main/`, so
+  once a repository replaced a file, the download got the new one, failed "the checksum does not
+  match", and every retry fetched it again. Four had moved: Qwen 3.8 27B, Gemma 4 E4B's vision
+  module, MiniCPM-V 4.7 1B and Clef Flash. Each entry now carries the commit its files are pinned
+  at and is fetched from `resolve/<revision>/`; the saved download queue keeps the revision, and a
+  queued file of a Suggested entry from before this update moves to its revision when the app
+  starts. A compile-time check requires a full commit id on every entry, and
+  `scripts/check-suggested.py` checks that each revision serves the pinned size and sha256 (with
+  `--find`, it names the newest commit that does).
+- **A chat no longer breaks once its text holds the media marker.** `/props` publishes the
+  marker that stands for an image in the prompt, so a tool that read `/props` put it into the
+  chat. mtmd then expected one image more than the request had, and that request and every later
+  one in the chat failed with "Failed to tokenize prompt" (HTTP 400). `patches/0022` writes the
+  marker as `[media marker]` in all message text and tool definitions, before the images get
+  theirs, on the OpenAI, Anthropic and Responses endpoints. On the console (Qwen3.5-9B with its
+  mmproj, 64k), `/props` in a message, `/props` as a tool result, an image, and an image with the
+  marker in its text were all answered. `tests/server_media_marker_test.py` checks that the marker
+  reaches no prompt as text. From @MCsumz's fork,
+  [PS5LM-memfix](https://github.com/MCsumz/PS5LM-memfix) (#98).
+- **The title heap hands back memory it frees** (#75). The heap is the payload SDK's (dlmalloc in
+  eight arenas over direct memory). At the pinned SDK it maps segments back to back, dlmalloc joins
+  neighbours into one segment, and a joined segment can only go back whole, so one block left near its
+  end keeps everything below it. Over a run of photo requests the CPU heap grew and the pool's largest
+  free block shrank. `patches/sdk` carries four later commits of the SDK by its author (2 MiB segments
+  with a gap so they never join, `ps5_heap_trim()`, calloc clearing reused memory, sleeping arena
+  locks), applied to an export of the pin at build time and linked ahead of the stock heap; the pin
+  itself does not move. The app trims the heap 0.25 s after each request and every 10 s. The memory
+  line ends with exact MiB, the heap's segments and what it has in use; `memory each` logs one after
+  every request, and `trim` / `trim on` / `trim off` trim now or turn the trim off and on.
+  Measured on the console (Qwen 3.8 27B UD-IQ2_S with its F16 projector, 25 full-size photos): the
+  largest free block of the pool ended at 1,316 MiB instead of 1,055, and the CPU heap at 1,100 MiB
+  instead of 1,321, at the same 11.8 s a photo.
+- **A model gets only a vision projector that fits it** (#106). Projectors were paired by name
+  alone, and "qwen3" was enough: with `Qwen3.5-9B.mmproj-Q8_0.gguf` in the folder, every Qwen got
+  it. Qwen 3.8 27B (5120 wide) then planned with a 4096-wide projector and "needs 11.6 GiB with a
+  4k context", so it did not fit at all, and Qwen 3.5 0.8B (1024) was planned with images its
+  projector could not feed. Now a projector whose header gives an output width
+  (`clip.vision.projection_dim` or `clip.audio.projection_dim`) other than the model's
+  `embedding_length` is passed over for the next-best name, and without one the model runs text
+  only. The width is taken only from a file marked `general.type = "mmproj"`, as
+  `convert_hf_to_gguf.py` writes them: older LLaVA-style projectors store the CLIP's own
+  `projection_dim` there (768), and they, like any projector without the key, are paired by name
+  as before. `ps5/app/model_plan_test.cpp` covers the three cases and a legacy LLaVA pair.
+- **A test keeps a streamed reply's keep-alive connection in check.** Until the llama.cpp move,
+  llama-server's chunk provider called `done()` and then returned false, and cpp-httplib counted
+  that as a cancelled response: it closed the connection right after one that advertised
+  `Keep-Alive`, and Open WebUI agent chats stopped after their first tool call with "Server
+  Connection Error". The fix comes with the llama.cpp move (ggml-org/llama.cpp#30492).
+  `tests/server_stream_keepalive_test.py` guards it: two streams and a plain request over one
+  connection on chat, messages, responses and completion (upstream's test covers only
+  `/completion`). On the console (Qwen 3.8 27B, Open WebUI agent chat with tool calls), no
+  connection dropped. From @MCsumz's fork,
+  [PS5LM-memfix](https://github.com/MCsumz/PS5LM-memfix) (#98).
+- **A new message after a Qwen3.5 turn no longer processes the whole turn again** (#84). Qwen3.5's
+  chat template renders an assistant message's thinking only after the last user message, so the
+  next user message rendered the turn before it differently and the cache no longer matched: on the
+  console, a 37k-token chat took 190 s before its answer started. llama.cpp keeps the thinking of
+  earlier turns by default (`--reasoning-preserve`) for templates that support it; Qwen3.5's
+  template ignored it, and now honours it (`patches/0013`, in the same place llama.cpp already
+  fixes up other templates): a message has its thinking block wherever it is in the history, and
+  only when it has thinking. A client that sends the thinking back keeps it in the context; Open
+  WebUI without a provider set sends none, and its turns render as Qwen3.5 sees past turns, with no
+  block. `--no-reasoning-preserve` (or `LLAMA_ARG_REASONING_PRESERVE=false` in `env.txt`) restores
+  the template's own behaviour. Measured on the console with the template as shipped, a 4.7k-token
+  agent turn followed by a new message processed all 4,684 tokens again in 10.5 s; with the thinking
+  kept, 52 tokens in 0.2 s; in an Open WebUI chat, a follow-up after an 8.4k-token agent turn
+  processed 37 tokens in 0.2 s. Keeping an empty block on every earlier turn instead made Qwen3.5
+  leave its visible reply empty in 4 of 6 Open WebUI follow-ups, so no empty block is rendered.
+  `tests/test-chat.cpp` checks that a new message only appends and that no empty block is rendered.
+  From @MCsumz's fork, [PS5LM-memfix](https://github.com/MCsumz/PS5LM-memfix).
+- **MiniCPM-V 4.7 keeps an agent turn in the cache for clients that send the thinking back.** It is
+  a Qwen3.5 model with openbmb's own template, which renders an assistant message's thinking only
+  after the last user message and an empty block everywhere else, with no `preserve_thinking`
+  switch. On the console (MiniCPM-V 4.7 1B, PS5 Pro), only 24 of an agent turn's 276 prompt tokens
+  (8.7 %) were still a prefix after the next message, so the whole turn was processed again; Open
+  WebUI, which sends no thinking back, kept 100 %. `patches/0013` now gives that template the same
+  switch: with `--reasoning-preserve` (the default) a message keeps its thinking wherever it is,
+  and one without thinking keeps the template's empty block. `tests/test-chat.cpp` checks it with
+  the template from the Suggested file (`models/templates/openbmb-MiniCPM-V-4.7-1B.jinja`).
+- **A fleet worker no longer loses memory with every prompt batch**: llama.cpp's
+  RPC server kept a copy of every graph a host sent (about 4 MiB for a 27B
+  model) until 1,024 had come, and a host sends a new one for nearly every batch
+  of a prompt. A console serving Qwen3.8-27B lost 7.5 to 9 MiB per 1,000 prompt
+  tokens and died after about 175K. `patches/fleet/0006`: the host keeps the 8
+  graphs it used last on each device and tells the worker to free the others.
+  Both the host build and the title need the patch; either alone behaves as
+  before.
+- **A worker restart waits for the restarted worker**: the control server took the
+  worker port accepting as the restart being over, but the old worker goes on
+  accepting for some seconds after it takes the request. A host started right after
+  `ctl device restart --wait` could then find nothing listening and stop with
+  `Failed to connect`. The port cannot tell the two apart (a worker that has just
+  lost a host also refuses connections for some seconds while it frees what the
+  host held, then accepts again), so the wait is now for PS5LM to have started
+  anew, read from the first line of its `app.log`, and then for the port to accept;
+  the job's result gives both times. A console set to be a worker that reads as
+  idle or busy at that moment is looked at again and restarted as a worker, with
+  the same wait, where before the restart returned at once.
 - **The app no longer stops while its log is written** (#70): stdout and stderr went straight to
   `app.log` on `/data`, stderr unbuffered, and a write there can wait for seconds. Every thread that
   printed waited with it: the GPU driver with its submit lock held (#69), the GL library on the
@@ -154,93 +504,6 @@ v0.1.x are the upstream payload releases by cobanov.
   (its reason included) before the process ends. The memory lines in `app.log` give the sink's figures.
   On the console at `-lv 4`, 5 minutes of ~1,800-token prompts: 16 requests, 7 over 15 s (worst 58 s)
   before; 25 requests, none stalled, after.
-- **The handoff is enforced**: a model that keeps working (a long run of searches, say) can no
-  longer fill its context without saving a handoff note. Past 70% (`LLAMA_HANDOFF_AT`) every
-  tool's result carries the warning, not only `remote_command`'s (`patches/0011`). Past 85%
-  (`LLAMA_HANDOFF_FORCE_AT`, or with under 4096 tokens left) llama-server makes the model's next
-  call `save_handoff`, and once the conversation's last tool call is `save_handoff`, past 70% the
-  model gets no more tool calls and can only answer (`patches/0014`). A note saved early and
-  followed by more work does not count: on the first console run a note saved at 57% turned the
-  tools off at 72%. With the tools off, the template's tool-call opener (`<tool_call>` on Qwen)
-  is banned when it is one token, so an attempted call no longer lands in the chat as text. Only the grammar changes, never the
-  prompt, so the cached conversation is not processed again: the warning that was reverted on
-  Nov 8 changed the prompt on every request. Tried on a PC llama-server with a stand-in model and
-  the Qwen3.5 template: forced at 90%, the call is `save_handoff` with other tools offered, the
-  forced request processes only its new tokens, and after a save tool calls are off. Not yet
-  tried on the console. A model can still write text before the forced call: llama.cpp's
-  "required" tool choice only stops it ending without one.
-- **Named handoff notes, and a Handoffs button**: `save_handoff` takes a short name for the work
-  and keeps each note as `/data/PS5LM/scratch/handoffs/<name>.md` (`LLAMA_HANDOFF_DIR`); saving
-  under a name already used replaces that note. `load_handoff` takes the name, or loads the most
-  recent note without one. The single `handoff.md` of earlier builds is moved in as `handoff`.
-  The browser chat has a Handoffs button (`ps5/app/ui/handoffs.js`) that lists the notes, newest
-  first, from `GET /tools?list=handoffs`, without asking the model; clicking one puts
-  "Load the handoff ..." in the message box. The arrow beside a note opens it in a new tab to
-  read (`GET /tools?handoff=<name>`).
-- **Every tool result says how full the context is**: the count line `remote_command` results
-  end with now goes on every tool's result, the browser's MCP tools included, with the
-  capitalized save_handoff warning past 70% (`LLAMA_HANDOFF_AT`). llama-server's own tools add it
-  themselves (`patches/0011`); for the others it is added to the conversation as it arrives
-  (`patches/0014`), remembered by tool call and text, and put back on the same result in every
-  later request. The browser keeps the conversation without the line, and a prompt that changed
-  would be processed again from that point: the warning reverted on Nov 8 did that. The count is
-  the context at the end of the previous request, so it leaves out the result it is on. The
-  handoff tools' own results get no line. A first try instead forced a save_handoff call past 85%
-  and then took the tools away; on the console a note the model saved early turned the tools off
-  and its attempted calls landed in the chat as text, so it was dropped. Tried on a PC
-  llama-server with a stand-in model: an MCP-style result gets the line, the next request puts it
-  back unchanged and processes only its 245 new tokens, and a save_handoff result is left alone.
-- **A chime when the model is done**: the browser chat plays a soft two-note chime when an answer
-  ends and the model waits for the user, and when it waits on an "Allow use of ...?" prompt. One
-  chime per wait: a tool loop that runs on its own, or a title request after the answer, stays
-  quiet until the end, and a stopped generation gives none. llama.cpp's UI is downloaded
-  prebuilt, so `patches/0013` has `scripts/ui-assets.cmake` put `ps5/app/ui/finished-sound.js`
-  inline in its `index.html` (and update the service worker's revision of the page, or a cached
-  UI keeps the old one); the script watches the page's streamed completions for their
-  `finish_reason`. The browser makes no sound before the first click or key press on the page.
-  Off in one browser with `localStorage.setItem("ps5lm.finishedSound", "off")`. Tried in a
-  browser against the console: one chime after an answer, one at a tool prompt, none in
-  between.
-- **github_search**: the browser chat's model can search GitHub's repositories, code, issues and
-  pull requests, users and commits. `patches/0012` adds the tool to llama-server, which has no
-  TLS on the PS5: it sends `{"type", "query", "limit"}` to `POST /github` on the command server
-  `remote_command` uses (same address and token), and `scripts/server_ubuntu26.py` calls
-  GitHub's search API with its own token (`GITHUB_TOKEN` or `~/.config/ai_bridge/github_token`)
-  and returns up to 10 results trimmed to names, URLs and a line or two each. Code search needs
-  that token; the others work without it, 10 searches a minute instead of 30. On when
-  `remote_command` is set. The tool only reads, but the web UI asks before each call all the
-  same: it asks for every server tool, the handoff tools too.
-  Run on a console with Qwen3.6-35B-A3B UD-IQ1_M: code and issue searches answer, and asked for
-  a repository's open issues, the model writes the query itself and answers from one call. The
-  tool has no sort order, so "most recent" gets GitHub's best match.
-- **Context status and handoff notes**: `patches/0011` adds three tools to llama-server.
-  `context_status` tells the browser chat's model how many tokens of its context it has used, and
-  each `remote_command` result ends with the same count. Past 70% (`LLAMA_HANDOFF_AT`) both tell
-  the model, in capitals as a model once ignored the quieter wording, to call `save_handoff`, which writes a summary of its work to
-  `/data/PS5LM/scratch/handoff.md` (`LLAMA_HANDOFF_PATH`) with no path to give, and to tell the
-  user to start a new conversation, where `load_handoff` reads it back. The count is not added
-  to the chat prompt: with one prompt checkpoint (`-ctxcp 1`), a line there would make
-  Qwen3.5-type models process the whole conversation again on the next turn. Run on a console
-  with Qwen3.6-35B-A3B UD-IQ1_M at 128k: the tools answer, the note reaches
-  `/data/PS5LM/scratch/handoff.md`, and the model calls `context_status` and `save_handoff` when
-  asked. The 70% warning and the new switch were not tried there.
-- **Read and write files** on the Settings page (Chat, `file_tools` in `settings.json`): off
-  drops `read_file`, `write_file`, `edit_file`, `file_glob_search` and `grep_search` from the
-  browser chat, and keeps the handoff tools and `remote_command`, for a model that confuses this
-  PS5's paths with the command server's. "File tools" is now "Chat tools", which turns all of
-  them off. Both apply at the next model load.
-- **remote_command**: the browser chat's model can run a shell command on another machine, as a
-  PS5 title cannot start processes. `patches/0010` adds the tool to llama-server: it sends
-  `{"command", "timeout"}` to `POST /run` on a small command server
-  (`scripts/server_ubuntu26.py`) and gives the model the exit code, stdout and stderr (16 KiB each at
-  most). Off unless `remote_command` in `settings.json` names the server as `host:port` (a
-  numeric address); `remote_command_token` goes in `X-Command-Token` for the server to check.
-  The web UI asks before each call, and the TV shows each command. This replaces ai_bridge's
-  payload, which passed commands and output through files in the scratch folder.
-  `tests/remote_command_tool_test.py` checks it on a host build (not run yet: the host build
-  needs AVX2, which the PC it was written on lacks). Run on a console on
-  2026-11-04 with Qwen3.6-35B-A3B: the model ran `df -h /` on the PC and answered from it, and
-  the server refused requests with no token or a wrong one.
 
 ## [0.11.0] - 2026-11-02
 

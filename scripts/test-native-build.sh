@@ -16,7 +16,7 @@ llvm_config=$(command -v "${LLVM_CONFIG:-llvm-config}") || {
     echo "title-check: missing LLVM_CONFIG tool: ${LLVM_CONFIG:-llvm-config}" >&2; exit 2;
 }
 export LLVM_CONFIG="$llvm_config"
-for tool in git clang clang++ make wget unzip sha256sum timeout python3 cmake ninja meson rsync glslangValidator glslc pkg-config curl ffmpeg; do
+for tool in git clang clang++ make wget unzip sha256sum timeout python3 cmake ninja meson rsync glslangValidator glslc pkg-config curl ffmpeg patch; do
     command -v "$tool" >/dev/null || { echo "title-check: missing $tool" >&2; exit 2; }
 done
 # Host check, no console or server: FtpWriter refuses a path with a line break.
@@ -27,6 +27,11 @@ ui_revision=$(git ls-tree HEAD third_party/ps5-homebrew-ui | awk '{print $3}')
 [[ -f "$ui/tools/fetch-opengl-sdk.sh" && $(git -C "$ui" rev-parse HEAD) == "$ui_revision" ]] || {
     echo 'title-check: initialize the pinned UI submodule first' >&2; exit 2;
 }
+# Host check, no console: USB keyboard/mouse/HDMI-CEC mapping and merge logic.
+clang++ -std=c++20 -O2 -Wall -Wextra -Werror -I"$ui/src" -Ips5/app \
+    ps5/app/usb_input_test.cpp ps5/app/usb_input.cpp "$ui/src/core/input.cpp" \
+    -o "$output/tools/usb_input_test"
+"$output/tools/usb_input_test"
 llama="$root/third_party/llama.cpp"
 llama_revision=$(git ls-tree HEAD third_party/llama.cpp | awk '{print $3}')
 [[ -f "$llama/CMakeLists.txt" && $(git -C "$llama" rev-parse HEAD) == "$llama_revision" ]] || {
@@ -59,8 +64,42 @@ fetch_pinned() {
 fetch_pinned https://github.com/mihawk-99/PS5_Vulkan.git "$vk" "$vk_revision"
 fetch_pinned https://github.com/mihawk-99/PS5_PayloadSDK.git "$sdk_fork" "$sdk_revision"
 
+# The title heap with the SDK author's later fixes (patches/sdk, which
+# scripts/build-app.sh links), checked first by the SDK's own host tests on a
+# patched export of the pin. The pinned checkout itself stays unmodified.
+if compgen -G "$root/patches/sdk/*.patch" > /dev/null; then
+    [[ $(<"$root/patches/sdk/BASE") == "$sdk_revision" ]] || {
+        echo "native-check: patches/sdk is not for SDK $sdk_revision" >&2; exit 2;
+    }
+    heap_test="$output/sdk-heap-test"
+    rm -rf -- "$heap_test"
+    mkdir -p "$heap_test"
+    git -C "$sdk_fork" archive "$sdk_revision" Makefile.inc include platform | tar -x -C "$heap_test"
+    for patch in "$root"/patches/sdk/*.patch; do
+        patch -s -p1 --fuzz=0 --no-backup-if-mismatch -d "$heap_test" -i "$patch"
+    done
+    timeout 300 make -s -C "$heap_test/platform" test
+fi
+
 # Upstream scripts verify the v0.42 SDK release and zlib archive SHA-256s.
 # These are public homebrew sources/tools, not proprietary firmware dumps.
+# zlib.net sometimes answers the pinned archive with something else, which fails
+# that check. The setup skips its download when the archive is already there with
+# the right hash, so take it from zlib's GitHub release first; on any failure the
+# setup downloads it from zlib.net as before.
+zlib_archive="$vk/.deps/native/zlib/zlib-1.3.2.tar.gz"
+zlib_sha=bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16
+if [[ ! -f "$zlib_archive" ]]; then
+    mkdir -p "$(dirname "$zlib_archive")"
+    if wget -q --tries=3 -O "$zlib_archive.download" \
+            https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz &&
+        printf '%s  %s\n' "$zlib_sha" "$zlib_archive.download" | sha256sum --check --strict --quiet; then
+        mv "$zlib_archive.download" "$zlib_archive"
+    else
+        rm -f "$zlib_archive.download"
+        echo "native-check: zlib from GitHub failed; the setup downloads it from zlib.net" >&2
+    fi
+fi
 export PS5_PAYLOAD_SDK_FORK="$sdk_fork"
 timeout 300 bash "$vk/tools/setup-native-dependencies.sh"
 export PS5_VULKAN_ROOT="$vk"
@@ -132,13 +171,14 @@ title_id=$(python3 -c 'import json; print(json.load(open("ps5/app/sce_sys/param.
 app="$root/build/app-ps5/title/$title_id"
 bash "$vk/tools/inspect.sh" "$app/eboot.bin"
 "$vk/build/host/ps5-native-tool" self --inspect --file "$app/eboot.bin"
-python3 - "$output" "$app" "$mesa_base" "$mesa_patched" "$ui_revision" "$llama_revision" "$vk_revision" "$sdk_revision" <<'PY'
+python3 - "$output" "$app" "$mesa_base" "$mesa_patched" "$ui_revision" "$llama_revision" "$vk_revision" "$sdk_revision" "$root" <<'PY'
 import hashlib
 import json
 from pathlib import Path
 import sys
 
 output, app = map(Path, sys.argv[1:3])
+sdk_patches = sorted((Path(sys.argv[9]) / 'patches/sdk').glob('*.patch'))
 files = ('eboot.bin', 'payloads/ps5lm-ftpsrv.elf', 'sce_module/libc.prx', 'sce_sys/param.json', 'sce_sys/icon0.png', 'sce_sys/pic0.dds', 'sce_sys/pic1.dds')
 result = {
     'status': 'passed',
@@ -149,6 +189,8 @@ result = {
     'llama_revision': sys.argv[6],
     'ps5_vulkan_revision': sys.argv[7],
     'ps5_payload_sdk_revision': sys.argv[8],
+    # The title heap is the pinned SDK's with these applied (patches/sdk).
+    'ps5_payload_sdk_heap_patches_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sdk_patches},
     'optional_browser_ui': 'omitted; native console dashboard is built',
     'files_sha256': {name: hashlib.sha256((app / name).read_bytes()).hexdigest() for name in files},
 }

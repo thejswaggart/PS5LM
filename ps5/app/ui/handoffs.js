@@ -1,9 +1,9 @@
 // A Handoffs button in the web UI: it lists the handoff notes the model saved
-// with save_handoff (GET tools?list=handoffs, from patches/0011), newest first,
+// with save_handoff (GET tools?list=handoffs, from patches/0101), newest first,
 // without asking the model. Clicking a note puts "Load the handoff ..." in the
 // message box, to send or change; nothing reaches the model until it is sent.
 // The arrow beside a note opens it in a new tab to read (GET tools?handoff=).
-// scripts/build-app.sh has patches/0013 put this file inline in the web UI.
+// scripts/build-app.sh has patches/0103 put this file inline in the web UI.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 (function () {

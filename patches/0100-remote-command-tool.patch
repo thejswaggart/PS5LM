@@ -1,7 +1,7 @@
 PS5LM: a remote_command tool: the browser chat's model runs a shell command on another machine
 through a small HTTP command server (POST /run), since a PS5 title cannot start processes.
-
 diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
+index 698f0083b..8796baae7 100644
 --- a/tools/server/server-tools.cpp
 +++ b/tools/server/server-tools.cpp
 @@ -3,6 +3,8 @@
@@ -13,10 +13,11 @@ diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
  #include <filesystem>
  #include <fstream>
  #include <regex>
-@@ -1333,6 +1335,110 @@
+@@ -1346,6 +1348,110 @@ struct server_tool_exec_shell_command : server_tool {
+     }
  };
  
- //
++//
 +// PS5LM: remote_command: run a shell command on another machine, through the
 +// command server ai_bridge's server_ubuntu26.py runs (POST /run with
 +// {"command"}, answering {"stdout", "stderr", "exit_code"}). A PS5 title
@@ -63,7 +64,7 @@ diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
 +               string_format("\n[cut: %zu bytes in all]", text.size());
 +    }
 +
-+    json invoke(json params, server_tool::stream *) const override {
++    json invoke(json params, server_tool::stream *, const std::function<bool()> &) const override {
 +        const std::string command = params.at("command").get<std::string>();
 +        const int timeout = std::clamp(json_value(params, "timeout", 30), 1, SERVER_TOOL_REMOTE_COMMAND_MAX_TIMEOUT);
 +
@@ -120,11 +121,10 @@ diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
 +    }
 +};
 +
-+//
+ //
  // write_file: create or overwrite a file
  //
- 
-@@ -1973,6 +2079,7 @@
+@@ -1987,6 +2093,7 @@ static std::vector<std::unique_ptr<server_tool>> build_tools() {
      tools.push_back(std::make_unique<server_tool_file_glob_search>());
      tools.push_back(std::make_unique<server_tool_grep_search>());
      tools.push_back(std::make_unique<server_tool_exec_shell_command>());
