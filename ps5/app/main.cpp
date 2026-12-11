@@ -147,8 +147,9 @@ void clear_prompt_cache_dir() {
                         removed == 1 ? "" : "s");
     }
 }
-// No exec_shell_command: a title cannot start processes. The file tools can be
-// switched off on their own (Settings, file_tools).
+// No exec_shell_command here: a title cannot start processes; on the build
+// machine (patches/0105) it runs there. The file tools can be switched off on
+// their own (Settings, file_tools).
 constexpr const char * kFileTools   = "read_file,write_file,edit_file,file_glob_search,grep_search,";
 // patches/0101: how full the context is, and a handoff note for the next conversation
 constexpr const char * kTools       = "get_info,context_status,save_handoff,load_handoff";
@@ -817,15 +818,26 @@ struct Models {
             // (patches/0100), as a title cannot start processes itself, and
             // github_search searches GitHub through it (patches/0102), as
             // llama-server here has no TLS.
+            //
+            // With build_machine_tools (patches/0105) every tool but the handoff
+            // and context ones runs on that machine instead: the file tools, the
+            // searches, get_info, and exec_shell_command for a shell, so the
+            // model works there as if it ran on it. The handoff notes stay here.
             std::string tools = std::string(settings.file_tools ? kFileTools : "") + kTools;
             setenv("LLAMA_HANDOFF_PATH", (g_files.scratch + "/handoff.md").c_str(), 1);
-            if (!settings.remote_command.empty()) {
-                tools += ",remote_command,github_search";
+            const bool remote = !settings.remote_command.empty();
+            const bool on_build_machine = remote && settings.build_machine_tools;
+            if (remote) {
+                tools += on_build_machine ? ",exec_shell_command,github_search" : ",remote_command,github_search";
                 setenv("LLAMA_REMOTE_COMMAND", settings.remote_command.c_str(), 1);
                 setenv("LLAMA_REMOTE_COMMAND_TOKEN", settings.remote_command_token.c_str(), 1);
-                ps5lm::log_line("remote_command: commands go to %s\n", settings.remote_command.c_str());
+                ps5lm::log_line("remote_command: commands go to %s%s\n", settings.remote_command.c_str(),
+                                on_build_machine ? ", and every file tool works there" : "");
             }
             args.insert(args.end(), { "--tools", tools, "--allow-unauthenticated-tools" });
+            if (on_build_machine) {
+                args.insert(args.end(), { "--tools-runtime", "command-server:" + settings.remote_command });
+            }
         }
         for (const auto & a : args) {
             ps5lm::log_line("arg %s\n", a.c_str());
@@ -894,7 +906,8 @@ bool load_font(hui::gfx::Renderer & renderer, const char * name, hui::gfx::Font 
 }  // namespace
 
 // patches/0100's remote_command calls this (weak there) before each command it
-// sends, from a server thread: the TV says what the model is running.
+// sends, from a server thread: the TV says what the model is running. So does
+// patches/0105 for exec_shell_command and each file written on the build machine.
 extern "C" void ps5lm_remote_command(const char * command) {
     ps5lm::log_line("remote_command: %s\n", command);
     notify((std::string("PS5LM runs: ") + command).c_str());

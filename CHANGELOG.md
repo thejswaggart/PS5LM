@@ -8,6 +8,19 @@ v0.1.x are the upstream payload releases by cobanov.
 ## [Unreleased]
 
 ### This fork (thejswaggart/PS5LM)
+- **The chat's tools work on the build machine**: with a command server set (`remote_command`)
+  and **Tools work on the build machine** on (Settings, Chat; `build_machine_tools`, on by
+  default), llama-server runs with `--tools-runtime command-server:<host>:<port>`
+  (`patches/0105`), and `read_file`, `write_file`, `edit_file`, `file_glob_search`,
+  `grep_search` and `get_info` act on that machine, as if the model ran there. A shell comes as
+  the stock `exec_shell_command` in place of `remote_command`. Each tool's work travels as a
+  command (an argv and its stdin, no shell quoting) to the command server's new `POST /exec`
+  (`scripts/server_ubuntu26.py`), which returns the bytes it printed: restart the command
+  server after updating it. A machine that does not answer, a wrong token and a command server
+  without `/exec` are each reported as such, never as a missing file. The TV shows each shell
+  command and each file written. The handoff notes and `context_status` stay on the PS5. Off:
+  as before, the file tools work in the scratch folder and `remote_command` reaches the build
+  machine. `tests/build_machine_tools_test.py` checks it on a host build.
 - **Brought up to upstream main** (2026-12-09): llama.cpp `d2bceda3d` and upstream's patches,
   with this fork's llama.cpp patches renumbered `0100`-`0104` so they follow upstream's and no
   longer share its numbers. Server tools now take a stop callback, and llama-server needs

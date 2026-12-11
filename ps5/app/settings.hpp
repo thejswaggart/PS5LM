@@ -27,6 +27,11 @@ struct Settings {
     // "host:port", a numeric address (empty: no tool), and the token it checks.
     std::string remote_command;
     std::string remote_command_token;
+    // The chat's tools run on that machine (patches/0105): read_file, write_file,
+    // the searches, get_info and a shell (exec_shell_command, in place of
+    // remote_command) all act there, as if the model ran on it. Off: the file
+    // tools work in the scratch folder here, and remote_command reaches it.
+    bool        build_machine_tools = true;
     bool        introspect = false;  // POST /v1/introspect: raw logits and activations (off by default)
     uint32_t    scratch_limit_gib = 2;  // warn when the scratch folder grows past this
     std::string download_dir = "/data/PS5LM/models";  // where the market saves models

@@ -29,6 +29,7 @@ Settings load_settings(const char * path) {
     s.introspect    = j.value("introspect", s.introspect);
     s.remote_command       = j.value("remote_command", s.remote_command);
     s.remote_command_token = j.value("remote_command_token", s.remote_command_token);
+    s.build_machine_tools  = j.value("build_machine_tools", s.build_machine_tools);
     s.scratch_limit_gib = j.value("scratch_limit_gib", s.scratch_limit_gib);
     s.download_dir  = j.value("download_dir", s.download_dir);
     s.report_kernel_log = j.value("report_kernel_log", s.report_kernel_log);
@@ -43,6 +44,7 @@ bool save_settings(const char * path, const Settings & s) {
         { "sounds", s.sounds },       { "tools", s.tools },
         { "file_tools", s.file_tools }, { "introspect", s.introspect },
         { "remote_command", s.remote_command }, { "remote_command_token", s.remote_command_token },
+        { "build_machine_tools", s.build_machine_tools },
         { "scratch_limit_gib", s.scratch_limit_gib }, { "download_dir", s.download_dir },
         { "report_kernel_log", s.report_kernel_log }, { "report_explained", s.report_explained },
     };

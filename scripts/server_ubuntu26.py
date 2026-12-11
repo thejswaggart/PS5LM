@@ -10,6 +10,13 @@ github_search tool): type is repositories, code, issues, users or commits,
 limit 1 to 10 (default 5). Returns {"text", "total_count"}: the results trimmed
 to what a model needs, or {"error"}. Reads only; no command runs.
 
+POST /exec runs one command for PS5LM's tools (llama-server's
+--tools-runtime command-server:<host>:<port>, patches/0105): read_file,
+write_file, edit_file, the searches, exec_shell_command and get_info all run
+here through it. The body is {"argv": [...], "stdin": base64, "timeout": s,
+"max_output": bytes, "combine_stderr": bool}; no shell parses the argv. Returns
+{"output": base64, "exit_code", "timed_out", "truncated"}, or {"error"}.
+
 Environment:
 - AI_BRIDGE_TOKEN: if set, a POST must carry the same value in X-Command-Token
   (PS5LM's remote_command_token setting), or it is refused with 403. Unset, the
@@ -34,6 +41,8 @@ import sys
 import threading
 import time
 import hmac
+import base64
+import shlex
 import http.client
 import urllib.error
 import urllib.parse
@@ -160,6 +169,46 @@ def github_search(data):
         head += ' (GitHub timed out; the count may be low)'
     text = head + ('\n' + format_github(kind, items) if items else '') + '\n'
     return 200, {'text': text, 'total_count': total}
+EXEC_MAX_TIMEOUT = 300
+EXEC_MAX_OUTPUT = 64 * 1024 * 1024
+
+
+def exec_argv(data):
+    """Returns (HTTP status, reply) for POST /exec."""
+    argv = data.get('argv')
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
+        return 400, {'error': 'argv must be a non-empty list of strings'}
+    try:
+        timeout = min(max(int(data.get('timeout', DEFAULT_TIMEOUT)), 1), EXEC_MAX_TIMEOUT)
+        max_output = min(max(int(data.get('max_output', EXEC_MAX_OUTPUT)), 0), EXEC_MAX_OUTPUT)
+        stdin = base64.b64decode(data.get('stdin') or '', validate=True)
+    except (TypeError, ValueError) as e:
+        return 400, {'error': f'bad request: {e}'}
+    stderr = subprocess.STDOUT if data.get('combine_stderr', True) else subprocess.DEVNULL
+    timed_out = False
+    try:
+        # its own process group, so a timeout ends everything it started
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                                start_new_session=True)
+    except OSError as e:
+        # what a shell says of a command it cannot run
+        return 200, {'output': base64.b64encode(f'{argv[0]}: {e.strerror}\n'.encode()).decode(),
+                     'exit_code': 127, 'timed_out': False, 'truncated': False}
+    try:
+        output, _ = proc.communicate(stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        output, _ = proc.communicate()
+    truncated = len(output) > max_output
+    output = output[:max_output]
+    return 200, {'output': base64.b64encode(output).decode(), 'exit_code': proc.returncode,
+                 'timed_out': timed_out, 'truncated': truncated}
+
+
 BIND = os.environ.get('AI_BRIDGE_BIND', '0.0.0.0')
 DEFAULT_TIMEOUT = 30
 MAX_TIMEOUT = 120
@@ -233,6 +282,28 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(error_response.encode('utf-8'))
             print(f"[REFUSED] {self.client_address[0]}: wrong or missing token")
+            return
+        if self.path == '/exec':
+            data = {}
+            try:
+                data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                status, reply = exec_argv(data)
+            except Exception as e:
+                status, reply = 400, {'error': f'bad request: {e}'}
+            reply_bytes = json.dumps(reply).encode('utf-8')
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(reply_bytes)))
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.wfile.write(reply_bytes)
+            argv = data.get('argv') if isinstance(data, dict) else None
+            shown = shlex.join(argv) if isinstance(argv, list) and all(isinstance(a, str) for a in argv) else repr(argv)
+            stdin = (data.get('stdin') or '') if isinstance(data, dict) else ''
+            print(f"[EXEC] {clip(shown, 400)}" + (f" ({len(stdin) * 3 // 4} bytes in)" if stdin else '')
+                  + (f": {reply['error']}" if 'error' in reply else
+                     f": exit {reply['exit_code']}, {len(reply['output']) * 3 // 4} bytes out"
+                     + (', timed out' if reply['timed_out'] else '')))
             return
         if self.path == '/github':
             data = {}

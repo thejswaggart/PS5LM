@@ -1,0 +1,241 @@
+PS5LM: --tools-runtime command-server:<host>:<port> runs every tool on the build machine through its command server (POST /exec in scripts/server_ubuntu26.py): read_file, write_file, edit_file, the searches, exec_shell_command and get_info act there, so the model works as if it ran on that machine. An unreachable machine is reported as such, not as a missing file.
+diff --git a/common/arg.cpp b/common/arg.cpp
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -3482,7 +3482,8 @@
+         "available options:\n"
+         "  'docker:<image>', 'podman:<image>': spin up a new container and reuse it for all invocations, clean up on server exit\n"
+         "  'docker-container:<id>', 'podman-container:<id>': use an existing container by ID, won't stop on server exit\n"
+-        "  'ssh:<target>': run tools on a remote POSIX host over SSH, key-based auth and a trusted host key are required\n",
++        "  'ssh:<target>': run tools on a remote POSIX host over SSH, key-based auth and a trusted host key are required\n"
++        "  'command-server:<host>:<port>': PS5LM: run tools on the build machine through its command server (POST /exec)\n",
+         [](common_params & params, const std::string & value) {
+             params.server_tools_runtime = value;
+         }
+diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
+--- a/tools/server/server-tools.cpp
++++ b/tools/server/server-tools.cpp
+@@ -583,10 +583,8 @@
+ 
+     bool write_file(const std::string & path, const std::string & content) const override {
+         // the content travels on stdin: no argv for the far side to re-parse, no temp file on the host
+-        auto res = run_subprocess(
+-            build_argv({"sh", "-c", "mkdir -p \"$(dirname \"$1\")\" && cat > \"$1\"", "_", resolve(path)},
+-                       /*needs_stdin=*/true),
+-            4096, SERVER_TOOL_ISOLATE_EXEC_TIMEOUT, nullptr, true, "", &content);
++        auto res = transport({"sh", "-c", "mkdir -p \"$(dirname \"$1\")\" && cat > \"$1\"", "_", resolve(path)},
++                             /*needs_stdin=*/true, 4096, SERVER_TOOL_ISOLATE_EXEC_TIMEOUT, nullptr, true, &content);
+         return res.exit_code == 0 && !res.timed_out;
+     }
+ 
+@@ -639,9 +637,7 @@
+         inner.insert(inner.end(), args.begin(), args.end());
+         // small buffer over timeout_secs so the in-isolate `timeout` has a chance to exit cleanly
+         // before the host-side supervisory timeout forcibly kills the client
+-        return run_subprocess(
+-            build_argv(with_cwd(inner), /*needs_stdin=*/true),
+-            max_output, timeout_secs + 5, on_chunk, true);
++        return transport(with_cwd(inner), /*needs_stdin=*/true, max_output, timeout_secs + 5, on_chunk, true);
+     }
+ 
+ protected:
+@@ -649,6 +645,19 @@
+     // a transport that re-parses its args in a remote shell (ssh) must join `inner` with shell_quote_join()
+     virtual std::vector<std::string> build_argv(const std::vector<std::string> & inner, bool needs_stdin) const = 0;
+ 
++    // PS5LM: runs `inner` in the isolate; a transport that is not a host-side
++    // client process (patches/0105, the command server) replaces this
++    virtual exec_result transport(
++            const std::vector<std::string> & inner,
++            bool needs_stdin,
++            size_t max_output,
++            int timeout_secs,
++            const std::function<bool(const std::string &)> & on_chunk,
++            bool combine_stderr,
++            const std::string * stdin_data = nullptr) const {
++        return run_subprocess(build_argv(inner, needs_stdin), max_output, timeout_secs, on_chunk, combine_stderr, "", stdin_data);
++    }
++
+     // quote `argv` into a single string that a POSIX shell re-parses into exactly `argv`
+     static std::string shell_quote_join(const std::vector<std::string> & argv) {
+         std::string out;
+@@ -681,9 +690,7 @@
+     }
+ 
+     exec_result exec(const std::vector<std::string> & inner, size_t max_output, bool combine_stderr) const {
+-        return run_subprocess(
+-            build_argv(inner, /*needs_stdin=*/false),
+-            max_output, SERVER_TOOL_ISOLATE_EXEC_TIMEOUT, nullptr, combine_stderr);
++        return transport(inner, /*needs_stdin=*/false, max_output, SERVER_TOOL_ISOLATE_EXEC_TIMEOUT, nullptr, combine_stderr);
+     }
+ 
+     bool shell_run(const std::vector<std::string> & inner) const {
+@@ -800,6 +807,150 @@
+     }
+ };
+ 
++// PS5LM: --tools-runtime command-server:<host>:<port> runs every tool on the
++// build machine, through the command server (scripts/server_ubuntu26.py,
++// POST /exec): a PS5 title cannot start processes, and the model works on the
++// build machine's files. Each command travels as an argv with its stdin, and
++// the bytes it prints come back as they are (base64 both ways).
++// LLAMA_REMOTE_COMMAND_TOKEN, if set, goes in X-Command-Token.
++extern "C" __attribute__((weak)) void ps5lm_remote_command(const char * command);  // the PS5 app shows it on the TV
++
++static constexpr int SERVER_TOOL_COMMAND_SERVER_CONNECT_TIMEOUT = 5;  // seconds
++
++class tools_io_command_server : public tools_io_isolate {
++public:
++    tools_io_command_server(std::string address, std::string cwd = "")
++        : tools_io_isolate(std::move(cwd)), address(std::move(address)) {}
++
++    // "host:port", the port a number
++    static bool parse_address(const std::string & address, std::string & host, int & port) {
++        const size_t colon = address.rfind(':');
++        if (colon == std::string::npos || colon == 0 || colon + 1 == address.size()) {
++            return false;
++        }
++        const std::string p = address.substr(colon + 1);
++        if (!std::all_of(p.begin(), p.end(), [](unsigned char c) { return std::isdigit(c); }) || p.size() > 5) {
++            return false;
++        }
++        host = address.substr(0, colon);
++        port = std::atoi(p.c_str());
++        return port > 0 && port < 65536;
++    }
++
++    // the TV says what the model runs, not the reads and stats the file tools make
++    exec_result run(
++            const std::vector<std::string> & args,
++            size_t max_output,
++            int timeout_secs,
++            const std::function<bool(const std::string &)> & on_chunk = nullptr) const override {
++        if (ps5lm_remote_command) {
++            const bool shell = args.size() == 3 && args[0] == "sh" && args[1] == "-c";
++            ps5lm_remote_command((shell ? args[2] : string_join(args, " ")).c_str());
++        }
++        return tools_io_isolate::run(args, max_output, timeout_secs, on_chunk);
++    }
++
++    bool write_file(const std::string & path, const std::string & content) const override {
++        if (ps5lm_remote_command) {
++            ps5lm_remote_command(string_format("write %s (%zu bytes)", resolve(path).c_str(), content.size()).c_str());
++        }
++        return tools_io_isolate::write_file(path, content);
++    }
++
++protected:
++    // unused: transport() sends the argv itself
++    std::vector<std::string> build_argv(const std::vector<std::string> & inner, bool) const override {
++        return inner;
++    }
++
++    exec_result transport(
++            const std::vector<std::string> & inner,
++            bool,
++            size_t max_output,
++            int timeout_secs,
++            const std::function<bool(const std::string &)> & on_chunk,
++            bool combine_stderr,
++            const std::string * stdin_data) const override {
++        std::string host;
++        int port = 0;
++        if (!parse_address(address, host, port)) {
++            throw std::runtime_error("the build machine's address must be host:port, not " + address);
++        }
++
++        httplib::Client client(host, port);
++        client.set_connection_timeout(SERVER_TOOL_COMMAND_SERVER_CONNECT_TIMEOUT, 0);
++        client.set_read_timeout(timeout_secs + 10, 0);  // the server's own timeout ends the command first
++        client.set_write_timeout(30, 0);
++        httplib::Headers headers;
++        if (const char * token = std::getenv("LLAMA_REMOTE_COMMAND_TOKEN"); token && *token) {
++            headers.emplace("X-Command-Token", token);
++        }
++        json body = {
++            {"argv",           inner},
++            {"timeout",        timeout_secs},
++            {"max_output",     max_output},
++            {"combine_stderr", combine_stderr},
++        };
++        if (stdin_data != nullptr && !stdin_data->empty()) {
++            body["stdin"] = base64::encode(*stdin_data);
++        }
++
++        // an unreachable build machine is not a missing file: say so, the model cannot tell otherwise
++        auto res = client.Post("/exec", headers, body.dump(), "application/json");
++        if (!res) {
++            throw std::runtime_error(string_format(
++                "the build machine (%s) did not answer (%s): the tools cannot run until its command server is up",
++                address.c_str(), httplib::to_string(res.error()).c_str()));
++        }
++        json reply;
++        try {
++            reply = json::parse(res->body);
++        } catch (const std::exception &) {
++            reply = json();
++        }
++        if (!reply.is_object()) {
++            throw std::runtime_error(string_format("the build machine (%s) answered HTTP %d, not JSON", address.c_str(), res->status));
++        }
++        if (res->status == 403) {
++            throw std::runtime_error(string_format("the build machine (%s) refused the token: %s", address.c_str(),
++                                                   json_value(reply, "stderr", std::string()).c_str()));
++        }
++        if (reply.contains("error")) {
++            throw std::runtime_error(string_format("the build machine (%s) refused the command: %s", address.c_str(),
++                                                   json_value(reply, "error", std::string()).c_str()));
++        }
++        // a command server from before POST /exec takes it for POST /run and finds no "command"
++        if (res->status != 200 || !reply.contains("output")) {
++            throw std::runtime_error(string_format(
++                "the command server on %s has no POST /exec (HTTP %d): update scripts/server_ubuntu26.py there",
++                address.c_str(), res->status));
++        }
++
++        exec_result out;
++        out.exit_code = json_value(reply, "exit_code", -1);
++        out.timed_out = json_value(reply, "timed_out", false);
++        try {
++            out.output = base64::decode(json_value(reply, "output", std::string()));
++        } catch (const std::exception &) {
++            throw std::runtime_error(string_format("the build machine (%s) sent output that is not base64", address.c_str()));
++        }
++        const bool truncated = json_value(reply, "truncated", false);
++        if (out.output.size() > max_output) {
++            out.output.resize(max_output);
++        }
++        if (on_chunk && !out.output.empty()) {
++            on_chunk(out.output);
++        }
++        if (truncated) {
++            out.output += "\n[output truncated]";
++        }
++        return out;
++    }
++
++private:
++    std::string address;
++};
++
+ // "<engine>:<image>" spawns a container and owns it, "<engine>-container:<id>" attaches to one
+ struct container_runtime_spec {
+     std::string bin;
+@@ -862,6 +1013,17 @@
+         }
+         return std::make_unique<tools_io_ssh>(target, cwd);
+     }
++    // PS5LM: the build machine, through its command server (patches/0105)
++    const std::string command_server_prefix = "command-server:";
++    if (runtime.rfind(command_server_prefix, 0) == 0) {
++        std::string address = runtime.substr(command_server_prefix.size());
++        std::string host;
++        int port = 0;
++        if (!tools_io_command_server::parse_address(address, host, port)) {
++            throw std::runtime_error("command-server runtime must be host:port, not " + address);
++        }
++        return std::make_unique<tools_io_command_server>(address, cwd);
++    }
+     // do not fall back to the host, the caller asked for an isolate
+     throw std::runtime_error("unknown tool runtime: " + runtime);
+ }
