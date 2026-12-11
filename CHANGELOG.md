@@ -8,6 +8,13 @@ v0.1.x are the upstream payload releases by cobanov.
 ## [Unreleased]
 
 ### This fork (thejswaggart/PS5LM)
+- **read_file reads a long file in parts**: a file over its 16 KB limit is no longer refused
+  (`patches/0106`). The first part comes back, and any result the limit cuts ends with the lines
+  shown, the file's line count and where to go on, e.g. `[lines 1-214 of 986 shown, the 16 KB
+  limit; continue with start_line=215]`. The model reads a long file one call per part, with no
+  wasted call and no guessed line numbers. A line longer than the limit comes back cut, with its
+  length; a `start_line` past the end says how many lines the file has. Files over 64 MB still
+  need a line range. The limit itself is unchanged: what the model reads stays in its context.
 - **The chat's tools work on the build machine**: with a command server set (`remote_command`)
   and **Tools work on the build machine** on (Settings, Chat; `build_machine_tools`, on by
   default), llama-server runs with `--tools-runtime command-server:<host>:<port>`

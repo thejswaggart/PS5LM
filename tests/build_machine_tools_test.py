@@ -116,6 +116,44 @@ def run(build, output):
         status, body = call(p, "get_info", {}, cwd=str(work))
         assert status == 200 and body["os"].startswith("Linux") and body["cwd"] == str(work), body
 
+        # read_file in parts (patches/0106): a long file is not refused; each part says where to go
+        # on, and following the notes reads every line once
+        lines = [f"line {i:05d} " + "x" * 30 for i in range(1, 2001)]
+        (work / "big.txt").write_text("\n".join(lines) + "\n")
+        got, start, calls = [], 1, 0
+        while True:
+            calls += 1
+            status, body = call(p, "read_file", {"path": str(work / "big.txt"), "start_line": start})
+            assert status == 200, body
+            out = text(body)
+            if "continue with start_line=" not in out:
+                assert out.count("[lines ") == 0 or "of 2000 shown]" in out, out[-200:]
+                got += [l for l in out.splitlines() if l.startswith("line ")]
+                break
+            note = out.rsplit("\n", 1)[1]
+            assert note.startswith(f"[lines {start}-") and " of 2000 shown, the 16 KB limit" in note, note
+            nxt = int(note.rsplit("=", 1)[1].rstrip("]"))
+            got += [l for l in out.splitlines() if l.startswith("line ")]
+            assert len(got) == nxt - 1, (len(got), nxt)
+            start = nxt
+        assert got == lines and calls == 6, (len(got), calls)
+
+        # a range inside the limit has no note; a cut range says so and points within the range
+        status, body = call(p, "read_file", {"path": str(work / "big.txt"), "start_line": 10, "end_line": 12})
+        assert text(body) == "".join(l + "\n" for l in lines[9:12]), text(body)
+        status, body = call(p, "read_file", {"path": str(work / "big.txt"), "start_line": 1, "end_line": 1500,
+                                             "append_loc": True})
+        assert "continue with start_line=" in text(body) and text(body).startswith("1→line 00001"), text(body)[-200:]
+
+        # past the end, and a single line longer than the limit
+        status, body = call(p, "read_file", {"path": str(work / "big.txt"), "start_line": 5000})
+        assert text(body) == "[the file has 2000 lines; start_line 5000 is past its end]", body
+        (work / "min.js").write_text("a" * 40000 + "\nend\n")
+        status, body = call(p, "read_file", {"path": str(work / "min.js")})
+        out = text(body)
+        assert "[line 1 is 40000 bytes; only its first 16384 are shown]" in out, out[-300:]
+        assert out.endswith("[lines 1-1 of 2 shown, the 16 KB limit; continue with start_line=2]"), out[-200:]
+
         # a missing file is a missing file
         status, body = call(p, "read_file", {"path": str(work / "nope.txt")})
         assert "did not answer" not in text(body), body

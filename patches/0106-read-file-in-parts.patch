@@ -1,0 +1,99 @@
+PS5LM: read_file no longer refuses a file over its 16 KB limit: it returns the first part, and any result the limit cuts ends with the lines shown, the file's line count and the start_line to continue from. A single line longer than the limit comes back cut, with its length. Files over 64 MB still need a line range.
+diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
+--- a/tools/server/server-tools.cpp
++++ b/tools/server/server-tools.cpp
+@@ -1045,6 +1045,8 @@
+ 
+ static constexpr size_t SERVER_TOOL_READ_FILE_MAX_SIZE = 16 * 1024; // 16 KB
+ static constexpr size_t SERVER_TOOL_READ_FILE_MAX_SIZE_BASE64 = 32 * 1024 * 1024; // 32 MB
++// PS5LM: a file up to this size is read in parts (patches/0106); past it, only with a line range
++static constexpr size_t SERVER_TOOL_READ_FILE_MAX_SCAN = 64 * 1024 * 1024; // 64 MB
+ 
+ struct server_tool_read_file : server_tool {
+     server_tool_read_file() {
+@@ -1059,8 +1061,10 @@
+             {"type", "function"},
+             {"function", {
+                 {"name", name},
+-                {"description", "Read the contents of a file. Optionally specify a 1-based line range. "
+-                                "If append_loc is true, each line is prefixed with its line number (e.g. \"1\u2192...\")."},
++                {"description", string_format("Read the contents of a file. Optionally specify a 1-based line range. "
++                                "If append_loc is true, each line is prefixed with its line number (e.g. \"1\u2192...\"). "
++                                "At most %zu KB comes back per call: a longer file or range ends with a note saying which "
++                                "lines were shown and the start_line to continue from.", SERVER_TOOL_READ_FILE_MAX_SIZE / 1024)},
+                 {"parameters", {
+                     {"type", "object"},
+                     {"properties", {
+@@ -1106,11 +1110,14 @@
+             };
+         }
+ 
+-        if (file_size > SERVER_TOOL_READ_FILE_MAX_SIZE && end_line == -1) {
++        // PS5LM (patches/0106): a long file is not refused, its first part comes back with a note
++        // saying where to go on, so reading it in parts costs one call per part and no guessing
++        if (file_size > SERVER_TOOL_READ_FILE_MAX_SCAN && end_line == -1) {
+             return {{"error", string_format(
+-                "file too large (%zu bytes, max %zu). Use start_line/end_line to read a portion.",
+-                (size_t)file_size, SERVER_TOOL_READ_FILE_MAX_SIZE)}};
++                "file too large (%zu bytes, max %zu). Use start_line/end_line to read a portion, or grep_search to find the part you need.",
++                (size_t)file_size, SERVER_TOOL_READ_FILE_MAX_SCAN)}};
+         }
++        start_line = std::max(start_line, 1);
+ 
+         std::string content;
+         if (!io->read_file(path, content)) {
+@@ -1121,11 +1128,14 @@
+         std::string result;
+         std::string line;
+         int lineno = 0;
++        int last_shown = 0;   // the last whole line in `result`
++        bool cut = false;     // stopped by the size limit before end_line or the end of the file
++        std::string cut_line; // a single line too long to show whole
+ 
+         while (std::getline(f, line)) {
+             lineno++;
+-            if (lineno < start_line) continue;
+-            if (end_line != -1 && lineno > end_line) break;
++            if (cut || lineno < start_line) continue;  // past the cut, only counting the lines
++            if (end_line != -1 && lineno > end_line) continue;
+ 
+             std::string out_line;
+             if (append_loc) {
+@@ -1135,10 +1145,35 @@
+             }
+ 
+             if (result.size() + out_line.size() > SERVER_TOOL_READ_FILE_MAX_SIZE) {
+-                result += "[output truncated]";
+-                break;
++                cut = true;
++                if (result.empty()) {
++                    // a line longer than the limit (minified code, a data blob): its start, then go on past it
++                    result = out_line.substr(0, SERVER_TOOL_READ_FILE_MAX_SIZE);
++                    cut_line = string_format("[line %d is %zu bytes; only its first %zu are shown]\n",
++                                             lineno, line.size(), result.size());
++                    if (result.back() != '\n') result += "\n";
++                    last_shown = lineno;
++                }
++                continue;
+             }
+             result += out_line;
++            last_shown = lineno;
++        }
++        const int total = lineno;
++
++        if (start_line > total) {
++            return {{"plain_text_response", string_format(
++                "[the file has %d line%s; start_line %d is past its end]", total, total == 1 ? "" : "s", start_line)}};
++        }
++        if (cut) {
++            const int range_end = end_line == -1 ? total : std::min(end_line, total);
++            result += cut_line;
++            if (last_shown < range_end) {
++                result += string_format("[lines %d-%d of %d shown, the %zu KB limit; continue with start_line=%d]",
++                                        start_line, last_shown, total, SERVER_TOOL_READ_FILE_MAX_SIZE / 1024, last_shown + 1);
++            } else {
++                result += string_format("[lines %d-%d of %d shown]", start_line, last_shown, total);
++            }
+         }
+ 
+         return {{"plain_text_response", result}};
